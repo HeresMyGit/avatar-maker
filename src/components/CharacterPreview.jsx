@@ -342,6 +342,7 @@ const CharacterPreview = forwardRef(({ selectedTraits, themeColor: themecolor, c
   // Expose functions through ref
   useImperativeHandle(ref, () => ({
     get ready() { return modelLoaded && !!sceneRootRef.current; },
+    getPrintRoot: () => ((modelLoaded && sceneRootRef.current) ? sceneRootRef.current : null),
     calibrate: frame => driverRef.current?.calibrate(frame),
     takeScreenshot: async () => {
       if (!modelLoaded || !sceneRootRef.current) return null;

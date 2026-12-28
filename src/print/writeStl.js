@@ -1,0 +1,52 @@
+export function meshToBinaryStl(mesh, name = 'part') {
+  const triCount = mesh.indices.length / 3;
+  const buffer = new ArrayBuffer(84 + triCount * 50);
+  const view = new DataView(buffer);
+  const header = `mfer ${name}`.slice(0, 80);
+  for (let i = 0; i < 80; i += 1) view.setUint8(i, header.charCodeAt(i) || 0);
+  view.setUint32(80, triCount, true);
+  let offset = 84;
+  const p = mesh.positions;
+  for (let i = 0; i < mesh.indices.length; i += 3) {
+    const ia = mesh.indices[i] * 3;
+    const ib = mesh.indices[i + 1] * 3;
+    const ic = mesh.indices[i + 2] * 3;
+    const ax = p[ia];
+    const ay = p[ia + 1];
+    const az = p[ia + 2];
+    const bx = p[ib];
+    const by = p[ib + 1];
+    const bz = p[ib + 2];
+    const cx = p[ic];
+    const cy = p[ic + 1];
+    const cz = p[ic + 2];
+    const ux = bx - ax;
+    const uy = by - ay;
+    const uz = bz - az;
+    const vx = cx - ax;
+    const vy = cy - ay;
+    const vz = cz - az;
+    let nx = uy * vz - uz * vy;
+    let ny = uz * vx - ux * vz;
+    let nz = ux * vy - uy * vx;
+    const len = Math.hypot(nx, ny, nz) || 1;
+    nx /= len;
+    ny /= len;
+    nz /= len;
+    view.setFloat32(offset, nx, true);
+    view.setFloat32(offset + 4, ny, true);
+    view.setFloat32(offset + 8, nz, true);
+    view.setFloat32(offset + 12, ax, true);
+    view.setFloat32(offset + 16, ay, true);
+    view.setFloat32(offset + 20, az, true);
+    view.setFloat32(offset + 24, bx, true);
+    view.setFloat32(offset + 28, by, true);
+    view.setFloat32(offset + 32, bz, true);
+    view.setFloat32(offset + 36, cx, true);
+    view.setFloat32(offset + 40, cy, true);
+    view.setFloat32(offset + 44, cz, true);
+    view.setUint16(offset + 48, 0, true);
+    offset += 50;
+  }
+  return new Uint8Array(buffer);
+}

@@ -17,7 +17,9 @@ export default defineConfig({
       '@': '/src'
     }
   },
+  assetsInclude: ['**/*.wasm'],
   optimizeDeps: {
+    exclude: ['manifold-3d'],
     include: [
       '@wagmi/core',
       '@web3modal/wagmi',

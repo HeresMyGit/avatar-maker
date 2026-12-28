@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect, useCallback } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import styled from '@emotion/styled';
 import { css, keyframes } from '@emotion/react';
@@ -14,6 +14,8 @@ import { uploadToSpace } from '../utils/storage';
 import { getMintPrice, getAcceptedTokens, getTokenPrice, mintNFT, mintWithToken, checkTokenAllowance, approveToken } from '../utils/contract';
 import { getTokenInfo } from '../config/tokens';
 import LoadingOverlay from '../components/LoadingOverlay';
+import PrintExportModal from '../components/PrintExportModal';
+import { exportPrintFiles, preparePrintMeshes, previewPrintPalette } from '../print/exportPrint';
 import { useAccount } from 'wagmi';
 import { useWeb3Modal } from '@web3modal/wagmi/react';
 
@@ -572,6 +574,10 @@ function Playground({ themeColor, setThemeColor, standalone = false }) {
   const [showSnapshotDropdown, setShowSnapshotDropdown] = useState(false);
   const [showImageModal, setShowImageModal] = useState(false);
   const [imageDataUrl, setImageDataUrl] = useState(null);
+  const [showPrintModal, setShowPrintModal] = useState(false);
+  const [isPrintExporting, setIsPrintExporting] = useState(false);
+  const [printStatus, setPrintStatus] = useState('');
+  const printPreviewCache = useRef(null);
 
   useEffect(() => {
     const fetchPrices = async () => {
@@ -725,6 +731,39 @@ function Playground({ themeColor, setThemeColor, standalone = false }) {
       }
     } catch (error) {
       console.error('Error in share process:', error);
+    }
+  };
+
+  useEffect(() => {
+    printPreviewCache.current = null;
+  }, [selectedTraits]);
+
+  const loadPrintPreview = useCallback(async (colorCount) => {
+    const root = previewRef.current?.getPrintRoot?.();
+    if (!root) throw new Error('Avatar is still loading');
+    if (!printPreviewCache.current) {
+      printPreviewCache.current = await preparePrintMeshes(root);
+    }
+    return previewPrintPalette(printPreviewCache.current.meshes, colorCount);
+  }, []);
+
+  const handlePrintExport = async (options) => {
+    const root = previewRef.current?.getPrintRoot?.();
+    if (!root) return;
+    setIsPrintExporting(true);
+    setPrintStatus('Preparing print files…');
+    try {
+      await exportPrintFiles({
+        liveRoot: root,
+        options,
+        onProgress: setPrintStatus,
+      });
+      setPrintStatus('Download started');
+    } catch (error) {
+      console.error('3D print export failed:', error);
+      setPrintStatus(error.message || '3D print export failed');
+    } finally {
+      setIsPrintExporting(false);
     }
   };
 
@@ -908,6 +947,18 @@ function Playground({ themeColor, setThemeColor, standalone = false }) {
   return (
     <>
       <LoadingOverlay isVisible={isMinting} />
+      {showPrintModal && (
+        <PrintExportModal
+          themeColor={themeColor}
+          exporting={isPrintExporting}
+          status={printStatus}
+          loadPreview={loadPrintPreview}
+          onClose={() => {
+            if (!isPrintExporting) setShowPrintModal(false);
+          }}
+          onExport={handlePrintExport}
+        />
+      )}
       <PlaygroundContainer themeColor={themeColor} standalone={standalone}>
         <PreviewSection themeColor={themeColor}>
           <TopBar>
@@ -981,6 +1032,18 @@ function Playground({ themeColor, setThemeColor, standalone = false }) {
                 </DropdownOption>
               </ExportDropdown>
             </ExportDropdownContainer>
+            <Button
+              onClick={() => {
+                setPrintStatus('');
+                setShowPrintModal(true);
+              }}
+              disabled={!hasSelectedTraits || isPrintExporting}
+              themeColor={themeColor}
+              data-testid="print-export-button"
+            >
+              <span>🖨️</span>
+              <span>3D Print</span>
+            </Button>
             {!standalone && (
               <Button 
                 variant="primary"
