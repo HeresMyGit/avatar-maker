@@ -188,6 +188,12 @@ const COLORS = [
   { id: 8, title: 'Up to 8 colors', detail: 'Dual AMS' },
 ];
 
+const COLOR_MODES = [
+  { id: 'full', title: 'Full multicolor', detail: 'Slow · swaps on many layers' },
+  { id: 'part', title: 'One color per part', detail: 'Fast · recommended' },
+  { id: 'single', title: 'Single color', detail: 'Paint later' },
+];
+
 export default function PrintExportModal({
   themeColor,
   onClose,
@@ -199,6 +205,7 @@ export default function PrintExportModal({
   const [brand, setBrand] = useState('bambu');
   const [bed, setBed] = useState('standard');
   const [colorCount, setColorCount] = useState(4);
+  const [colorMode, setColorMode] = useState('part');
   const [format, setFormat] = useState('3mf');
   const [palette, setPalette] = useState(null);
   const [previewError, setPreviewError] = useState('');
@@ -311,6 +318,30 @@ export default function PrintExportModal({
         </Section>
 
         <Section>
+          <Label>Color mode</Label>
+          <ChoiceRow cols={3}>
+            {COLOR_MODES.map((item) => (
+              <Choice
+                key={item.id}
+                type="button"
+                active={colorMode === item.id}
+                themeColor={themeColor}
+                data-testid={`print-color-mode-${item.id}`}
+                onClick={() => setColorMode(item.id)}
+              >
+                <strong>{item.title}</strong>
+                <span>{item.detail}</span>
+              </Choice>
+            ))}
+          </ChoiceRow>
+          <Lead>
+            {colorMode === 'full' && 'Each trait keeps its own filament, so the printer swaps colors on many layers.'}
+            {colorMode === 'part' && 'Body, head, hat, and base each use one filament. Tiny details join the nearest part.'}
+            {colorMode === 'single' && 'One filament for the whole figurine. Paint it after printing.'}
+          </Lead>
+        </Section>
+
+        <Section>
           <Label>Filament slot preview</Label>
           {previewError && <Lead>{previewError}</Lead>}
           {!palette && !previewError && <Lead>Reading trait colors…</Lead>}
@@ -343,7 +374,13 @@ export default function PrintExportModal({
             themeColor={themeColor}
             disabled={exporting}
             data-testid="print-export-download"
-            onClick={() => onExport({ brand, bed, colorCount, format: brand === 'generic' ? format : '3mf' })}
+            onClick={() => onExport({
+              brand,
+              bed,
+              colorCount: colorMode === 'single' ? 1 : colorCount,
+              colorMode,
+              format: brand === 'generic' ? format : '3mf',
+            })}
           >
             {exporting ? 'Preparing…' : 'Download'}
           </FooterBtn>

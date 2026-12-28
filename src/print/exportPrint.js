@@ -20,6 +20,9 @@ import {
   yUpToZUp,
   clipMeshByCentroid,
   solidifyOpenShell,
+  inflateMesh,
+  meshArea,
+  meshVolume,
 } from './meshUtils';
 import {
   hullFromMesh,
@@ -188,7 +191,7 @@ function snapAssemblyParts(parts) {
 function unionPartsByExtruder(wasm, parts) {
   const groups = new Map();
   parts.forEach((part) => {
-    const key = part.extruder || 1;
+    const key = `${part.extruder || 1}:${part.name}`;
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(part);
   });
@@ -209,6 +212,98 @@ function unionPartsByExtruder(wasm, parts) {
     }
   });
   return merged;
+}
+
+function thickenThinMesh(mesh, name = '') {
+  const area = meshArea(mesh);
+  const volume = meshVolume(mesh);
+  const meanThickness = area > 0 ? (2 * volume) / area : 1;
+  const delicate = /watch|glass|eye|mouth|hat|smoke|signature|headphone/.test(name);
+  if (meanThickness >= 0.8 && !delicate) return mesh;
+  const grow = delicate ? 0.5 : Math.min(0.55, Math.max(0.22, (0.9 - meanThickness) / 2));
+  return inflateMesh(mesh, grow);
+}
+
+function bedContactArea(mesh, tol = 0.28) {
+  const z0 = meshBounds(mesh).min[2];
+  const p = mesh.positions;
+  const idx = mesh.indices;
+  let area = 0;
+  for (let i = 0; i < idx.length; i += 3) {
+    const zs = [p[idx[i] * 3 + 2], p[idx[i + 1] * 3 + 2], p[idx[i + 2] * 3 + 2]];
+    if (Math.max(...zs) > z0 + tol) continue;
+    const ax = p[idx[i] * 3];
+    const ay = p[idx[i] * 3 + 1];
+    const bx = p[idx[i + 1] * 3];
+    const by = p[idx[i + 1] * 3 + 1];
+    const cx = p[idx[i + 2] * 3];
+    const cy = p[idx[i + 2] * 3 + 1];
+    area += Math.abs((bx - ax) * (cy - ay) - (by - ay) * (cx - ax)) / 2;
+  }
+  return area;
+}
+
+function mouseEarMesh(cx, cy, radius = 4.2, height = 0.7) {
+  const segments = 16;
+  const positions = [cx, cy, 0, cx, cy, height];
+  const indices = [];
+  for (let i = 0; i < segments; i += 1) {
+    const a = (i / segments) * Math.PI * 2;
+    positions.push(cx + Math.cos(a) * radius, cy + Math.sin(a) * radius, 0);
+    positions.push(cx + Math.cos(a) * radius, cy + Math.sin(a) * radius, height);
+  }
+  for (let i = 0; i < segments; i += 1) {
+    const b0 = 2 + i * 2;
+    const t0 = b0 + 1;
+    const b1 = 2 + ((i + 1) % segments) * 2;
+    const t1 = b1 + 1;
+    indices.push(0, b1, b0, 1, t0, t1);
+    indices.push(b0, b1, t1, b0, t1, t0);
+  }
+  return { positions: new Float32Array(positions), indices: new Uint32Array(indices) };
+}
+
+function addMouseEars(wasm, parts) {
+  parts.forEach((part) => {
+    if (meshBounds(part.mesh).min[2] > 0.35) return;
+    if (bedContactArea(part.mesh) >= 40) return;
+    const b = meshBounds(part.mesh);
+    const ears = [];
+    const spots = [
+      [b.min[0] - 1.5, (b.min[1] + b.max[1]) / 2],
+      [b.max[0] + 1.5, (b.min[1] + b.max[1]) / 2],
+      [(b.min[0] + b.max[0]) / 2, b.min[1] - 1.5],
+      [(b.min[0] + b.max[0]) / 2, b.max[1] + 1.5],
+    ];
+    spots.forEach(([x, y]) => ears.push(mouseEarMesh(x, y)));
+    const merged = concatMeshes([part.mesh, ...ears]);
+    const repaired = solidOrMesh(wasm, merged);
+    part.mesh = repaired.mesh;
+    part.solid = repaired.solid;
+  });
+  return parts;
+}
+
+function applyColorMode(parts, mode) {
+  if (mode === 'single') {
+    parts.forEach((part) => {
+      part.extruder = 1;
+    });
+    return parts;
+  }
+  if (mode !== 'part' || parts.length < 2) return parts;
+  const ranked = [...parts].sort((a, b) => meshVolume(b.mesh) - meshVolume(a.mesh));
+  const host = ranked[0];
+  parts.forEach((part) => {
+    if (part === host) return;
+    const tiny = /eye|mouth|smoke|signature|watch/.test(part.name) || meshVolume(part.mesh) < 25;
+    const major = /hat|glass|headphone|body|head|base/.test(part.name);
+    if (tiny && !major) {
+      part.extruder = host.extruder;
+      part.hex = host.hex;
+    }
+  });
+  return parts;
 }
 
 function flattenFeet(mesh, zEps) {
@@ -379,9 +474,11 @@ export async function buildPrintExport({ liveRoot, options, onProgress }) {
     }
   });
 
+  const colorMode = options.colorMode || 'part';
+  const colorCount = colorMode === 'single' ? 1 : options.colorCount;
   const palette = clusterTraitColors(
     [...headParts, ...bodyParts].map((p) => ({ name: p.name, color: p.color, assembly: p.assembly })),
-    options.colorCount,
+    colorCount,
   );
 
   const pegScale = Math.max(0.64, targetH / 100);
@@ -395,7 +492,7 @@ export async function buildPrintExport({ liveRoot, options, onProgress }) {
   const processPart = (part) => {
     const converted = {
       ...part,
-      positions: yUpToZUp(part.positions),
+      positions: yUpToZUp(thickenThinMesh({ positions: part.positions, indices: part.indices }, part.name).positions),
     };
     const repaired = solidOrMesh(wasm, converted);
     return {
@@ -464,7 +561,7 @@ export async function buildPrintExport({ liveRoot, options, onProgress }) {
     if (!/^body/.test(part.name) && !part.name.includes('type_') && !part.name.includes('accessories_')) {
       return part;
     }
-    return { ...part, mesh: flattenFeet(part.mesh, 0.35 * pegScale) };
+    return { ...part, mesh: flattenFeet(part.mesh, 0.9 * pegScale) };
   });
 
   const feetMesh = flattenFeet(bodyForFeet, 0.2);
@@ -487,19 +584,19 @@ export async function buildPrintExport({ liveRoot, options, onProgress }) {
   }));
   const basePrint = [{
     name: 'display_base',
-    extruder: options.colorCount === 1 ? 1 : Math.min(2, options.colorCount),
+    extruder: colorCount === 1 ? 1 : Math.min(2, colorCount),
     hex: '#1A1A1A',
     mesh: baseMesh,
   }];
 
-  const bodyReady = unionPartsByExtruder(wasm, snapAssemblyParts(bodyPrint.map((part) => {
+  const bodyReady = unionPartsByExtruder(wasm, applyColorMode(snapAssemblyParts(bodyPrint.map((part) => {
     const repaired = solidOrMesh(wasm, part.mesh);
     return { ...part, mesh: repaired.mesh, solid: repaired.solid };
-  })));
-  const headReady = unionPartsByExtruder(wasm, snapAssemblyParts(headPrint.map((part) => {
+  })), colorMode));
+  const headReady = unionPartsByExtruder(wasm, applyColorMode(headPrint.map((part) => {
     const repaired = solidOrMesh(wasm, part.mesh);
     return { ...part, mesh: repaired.mesh, solid: repaired.solid };
-  })));
+  }), colorMode));
   const baseReady = basePrint.map((part) => {
     const repaired = solidOrMesh(wasm, part.mesh);
     return { ...part, mesh: repaired.mesh, solid: repaired.solid };
@@ -525,6 +622,11 @@ export async function buildPrintExport({ liveRoot, options, onProgress }) {
   normalizeAssembly(bodyReady);
   normalizeAssembly(headReady);
   normalizeAssembly(baseReady);
+  dropPartsToBed(bodyReady);
+  addMouseEars(wasm, bodyReady);
+  addMouseEars(wasm, headReady);
+  normalizeAssembly(bodyReady);
+  normalizeAssembly(headReady);
 
   const assemblies = [
     { name: 'mfer_body_flat', kind: 'body', parts: bodyReady, plateOffset: [0, 0, 0] },
@@ -584,6 +686,14 @@ export async function exportPrintFiles({ liveRoot, options, onProgress }) {
         zip.file(filename, meshToBinaryStl(merged, asm.kind));
       });
     });
+    zip.file('README.txt', [
+      'mfer print STLs',
+      'Print each part flat side down.',
+      'Head and body include mouse-ear pads for bed adhesion. A 4 mm brim is also fine.',
+      'Neck peg is 5.0 mm and the matching socket is 5.4 mm at full size.',
+      'Micro parts are scaled to fit a 120 x 120 x 120 mm bed.',
+      '',
+    ].join('\n'));
     const blob = await zip.generateAsync({ type: 'blob', compression: 'DEFLATE' });
     const filename = `mfer-print-${options.brand}-${options.bed}-${stamp}-stl.zip`;
     downloadBlob(blob, filename);

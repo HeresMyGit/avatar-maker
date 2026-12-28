@@ -238,6 +238,74 @@ export function solidifyOpenShell(mesh, thickness = 0.8) {
   return { positions, indices: new Uint32Array(outFaces) };
 }
 
+export function meshVolume(mesh) {
+  let volume = 0;
+  const p = mesh.positions;
+  const idx = mesh.indices;
+  for (let i = 0; i < idx.length; i += 3) {
+    const a = idx[i] * 3;
+    const b = idx[i + 1] * 3;
+    const c = idx[i + 2] * 3;
+    volume += (
+      p[a] * (p[b + 1] * p[c + 2] - p[b + 2] * p[c + 1])
+      - p[a + 1] * (p[b] * p[c + 2] - p[b + 2] * p[c])
+      + p[a + 2] * (p[b] * p[c + 1] - p[b + 1] * p[c])
+    ) / 6;
+  }
+  return Math.abs(volume);
+}
+
+export function meshArea(mesh) {
+  let area = 0;
+  const p = mesh.positions;
+  const idx = mesh.indices;
+  for (let i = 0; i < idx.length; i += 3) {
+    const a = idx[i] * 3;
+    const b = idx[i + 1] * 3;
+    const c = idx[i + 2] * 3;
+    const abx = p[b] - p[a];
+    const aby = p[b + 1] - p[a + 1];
+    const abz = p[b + 2] - p[a + 2];
+    const acx = p[c] - p[a];
+    const acy = p[c + 1] - p[a + 1];
+    const acz = p[c + 2] - p[a + 2];
+    area += Math.hypot(aby * acz - abz * acy, abz * acx - abx * acz, abx * acy - aby * acx) / 2;
+  }
+  return area;
+}
+
+export function inflateMesh(mesh, distance) {
+  if (!(distance > 0)) return mesh;
+  const src = mesh.positions;
+  const idx = mesh.indices;
+  const normals = new Float32Array(src.length);
+  for (let i = 0; i < idx.length; i += 3) {
+    const a = idx[i] * 3;
+    const b = idx[i + 1] * 3;
+    const c = idx[i + 2] * 3;
+    const abx = src[b] - src[a];
+    const aby = src[b + 1] - src[a + 1];
+    const abz = src[b + 2] - src[a + 2];
+    const acx = src[c] - src[a];
+    const acy = src[c + 1] - src[a + 1];
+    const acz = src[c + 2] - src[a + 2];
+    const nx = aby * acz - abz * acy;
+    const ny = abz * acx - abx * acz;
+    const nz = abx * acy - aby * acx;
+    normals[a] += nx; normals[a + 1] += ny; normals[a + 2] += nz;
+    normals[b] += nx; normals[b + 1] += ny; normals[b + 2] += nz;
+    normals[c] += nx; normals[c + 1] += ny; normals[c + 2] += nz;
+  }
+  const positions = new Float32Array(src.length);
+  for (let i = 0; i < src.length; i += 3) {
+    const len = Math.hypot(normals[i], normals[i + 1], normals[i + 2]) || 1;
+    positions[i] = src[i] + (normals[i] / len) * distance;
+    positions[i + 1] = src[i + 1] + (normals[i + 1] / len) * distance;
+    positions[i + 2] = src[i + 2] + (normals[i + 2] / len) * distance;
+  }
+  return { ...mesh, positions };
+}
+
 export function downloadBlob(blob, filename) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
