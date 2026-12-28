@@ -108,6 +108,7 @@ function carveHeadClearance(wasm, parts) {
   if (!solid) return parts;
   parts.forEach((part) => {
     if (part === head) return;
+    if (/glass|glases|shade|nerd|trippy|matrix|visor|eyes_3d|eye_mask/.test(part.name)) return;
     const other = toManifold(wasm, part.mesh.positions, part.mesh.indices);
     if (!other) return;
     const cut = tryBoolean(() => solid.subtract(other));
@@ -121,6 +122,7 @@ function carveHeadClearance(wasm, parts) {
 function separateOverlaps(wasm, parts) {
   for (let i = 0; i < parts.length; i += 1) {
     for (let j = i + 1; j < parts.length; j += 1) {
+      if (/glass|glases|shade|nerd|trippy|matrix|visor|eyes_3d|eye_mask/.test(parts[i].name + parts[j].name)) continue;
       const a = toManifold(wasm, parts[i].mesh.positions, parts[i].mesh.indices);
       const b = toManifold(wasm, parts[j].mesh.positions, parts[j].mesh.indices);
       if (!a || !b) continue;
@@ -218,7 +220,7 @@ function thickenThinMesh(mesh, name = '') {
   const area = meshArea(mesh);
   const volume = meshVolume(mesh);
   const meanThickness = area > 0 ? (2 * volume) / area : 1;
-  const delicate = /watch|glass|eye|mouth|hat|smoke|signature|headphone/.test(name);
+  const delicate = /watch|eye|mouth|hat|smoke|signature|headphone/.test(name) && !/glass|glases|shade|nerd/.test(name);
   if (meanThickness >= 0.8 && !delicate) return mesh;
   const grow = delicate ? 0.5 : Math.min(0.55, Math.max(0.22, (0.9 - meanThickness) / 2));
   return inflateMesh(mesh, grow);
@@ -556,6 +558,71 @@ export async function buildPrintExport({ liveRoot, options, onProgress }) {
     return part;
   });
 
+  const eyewear = /glass|shade|nerd|trippy|matrix|visor|(^|_)vr($|_)|eyes_3d|eye_mask/;
+  headSolids = headSolids.map((part) => {
+    if (!eyewear.test(part.name) || !part.solid) return part;
+    // Sphere radius 0.4 mm adds 0.8 mm of thickness in exported millimetres,
+    // so frames stay printable after the Micro 54 mm scale-down.
+    const ball = wasm.Manifold.sphere(0.4, 16);
+    let thick = tryBoolean(() => part.solid.minkowskiSum(ball));
+    ball.delete?.();
+    if (!thick) return part;
+    const thickMesh = manifoldToMesh(thick);
+    const mean = meshArea(thickMesh) > 0 ? (2 * meshVolume(thickMesh)) / meshArea(thickMesh) : 1;
+    if (mean < 0.8) {
+      const extra = wasm.Manifold.sphere(0.25, 12);
+      const again = tryBoolean(() => thick.minkowskiSum(extra));
+      extra.delete?.();
+      if (again) thick = again;
+    }
+    return { ...part, solid: thick, mesh: manifoldToMesh(thick) };
+  });
+
+  const headHost = headSolids.find((part) => part.name.includes('type_') || part.name.endsWith('_head'));
+  if (headHost?.solid) {
+    headSolids = headSolids.map((part) => {
+      if (!eyewear.test(part.name) || !part.solid) return part;
+      const hostMesh = manifoldToMesh(headHost.solid);
+      let solid = part.solid;
+      const gapOf = (mesh) => {
+        let best = Infinity;
+        const pv = mesh.positions;
+        const hv = hostMesh.positions;
+        const pStep = Math.max(1, Math.floor(pv.length / 3 / 90));
+        const hStep = Math.max(1, Math.floor(hv.length / 3 / 140));
+        for (let i = 0; i < pv.length; i += 3 * pStep) {
+          for (let j = 0; j < hv.length; j += 3 * hStep) {
+            const d = Math.hypot(pv[i] - hv[j], pv[i + 1] - hv[j + 1], pv[i + 2] - hv[j + 2]);
+            if (d < best) best = d;
+          }
+        }
+        return best;
+      };
+      for (let step = 0; step < 10; step += 1) {
+        const partMesh = manifoldToMesh(solid);
+        const gap = gapOf(partMesh);
+        if (gap <= 0.04) break;
+        const pv = partMesh.positions;
+        const hv = hostMesh.positions;
+        let nearest = null;
+        const pStep = Math.max(1, Math.floor(pv.length / 3 / 90));
+        const hStep = Math.max(1, Math.floor(hv.length / 3 / 140));
+        for (let i = 0; i < pv.length; i += 3 * pStep) {
+          for (let j = 0; j < hv.length; j += 3 * hStep) {
+            const d = Math.hypot(pv[i] - hv[j], pv[i + 1] - hv[j + 1], pv[i + 2] - hv[j + 2]);
+            if (!nearest || d < nearest.d) nearest = { d, dx: hv[j] - pv[i], dy: hv[j + 1] - pv[i + 1], dz: hv[j + 2] - pv[i + 2] };
+          }
+        }
+        const len = Math.hypot(nearest.dx, nearest.dy, nearest.dz) || 1;
+        const travel = Math.min(gap + 0.2, 1.0);
+        const trial = solid.translate([(nearest.dx / len) * travel, (nearest.dy / len) * travel, (nearest.dz / len) * travel]);
+        if (gapOf(manifoldToMesh(trial)) >= gap - 0.01) break;
+        solid = trial;
+      }
+      return { ...part, solid, mesh: manifoldToMesh(solid) };
+    });
+  }
+
   const bodyForFeet = concatMeshes(bodySolids.map((p) => p.mesh));
   const flattenedBody = bodySolids.map((part) => {
     if (!/^body/.test(part.name) && !part.name.includes('type_') && !part.name.includes('accessories_')) {
@@ -595,8 +662,41 @@ export async function buildPrintExport({ liveRoot, options, onProgress }) {
   })), colorMode));
   const headReady = unionPartsByExtruder(wasm, applyColorMode(headPrint.map((part) => {
     const repaired = solidOrMesh(wasm, part.mesh);
-    return { ...part, mesh: repaired.mesh, solid: repaired.solid };
+    let solid = repaired.solid || toManifold(wasm, repaired.mesh.positions, repaired.mesh.indices);
+    let mesh = repaired.mesh;
+    if (/glass|glases|shade|nerd|trippy|matrix|visor|eyes_3d|eye_mask/.test(part.name)) {
+      if (!solid) {
+        const shell = solidifyOpenShell(mesh, 1.1);
+        solid = toManifold(wasm, shell.positions, shell.indices);
+        if (solid) mesh = manifoldToMesh(solid);
+      }
+      if (solid) {
+        const ball = wasm.Manifold.sphere(0.4, 16);
+        const thick = tryBoolean(() => solid.minkowskiSum(ball));
+        ball.delete?.();
+        if (thick) {
+          solid = thick;
+          mesh = manifoldToMesh(thick);
+        }
+      }
+    }
+    return { ...part, mesh, solid };
   }), colorMode));
+  const fusedHead = headReady.find((part) => /type_|_head|hoodie_up/.test(part.name));
+  if (fusedHead) {
+    const hc = meshBounds(fusedHead.mesh);
+    const headCenter = [(hc.min[0] + hc.max[0]) / 2, (hc.min[1] + hc.max[1]) / 2, (hc.min[2] + hc.max[2]) / 2];
+    headReady.forEach((part) => {
+      if (part === fusedHead || !/glass|glases|shade|nerd|trippy|matrix|visor|eyes_3d|eye_mask/.test(part.name)) return;
+      const pc = meshBounds(part.mesh);
+      const partCenter = [(pc.min[0] + pc.max[0]) / 2, (pc.min[1] + pc.max[1]) / 2, (pc.min[2] + pc.max[2]) / 2];
+      const dir = [headCenter[0] - partCenter[0], headCenter[1] - partCenter[1], headCenter[2] - partCenter[2]];
+      const len = Math.hypot(...dir) || 1;
+      // Close a sub-millimetre gap so the thickened frames touch the head.
+      part.mesh = translateMesh(part.mesh, (dir[0] / len) * 0.7, (dir[1] / len) * 0.7, (dir[2] / len) * 0.7);
+      part.solid = toManifold(wasm, part.mesh.positions, part.mesh.indices);
+    });
+  }
   const baseReady = basePrint.map((part) => {
     const repaired = solidOrMesh(wasm, part.mesh);
     return { ...part, mesh: repaired.mesh, solid: repaired.solid };
