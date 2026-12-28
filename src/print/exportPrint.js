@@ -108,7 +108,7 @@ function carveHeadClearance(wasm, parts) {
   if (!solid) return parts;
   parts.forEach((part) => {
     if (part === head) return;
-    if (/glass|glases|shade|nerd|trippy|matrix|visor|eyes_3d|eye_mask/.test(part.name)) return;
+    if (isEyewear(part.name)) return;
     const other = toManifold(wasm, part.mesh.positions, part.mesh.indices);
     if (!other) return;
     const cut = tryBoolean(() => solid.subtract(other));
@@ -122,7 +122,7 @@ function carveHeadClearance(wasm, parts) {
 function separateOverlaps(wasm, parts) {
   for (let i = 0; i < parts.length; i += 1) {
     for (let j = i + 1; j < parts.length; j += 1) {
-      if (/glass|glases|shade|nerd|trippy|matrix|visor|eyes_3d|eye_mask/.test(parts[i].name + parts[j].name)) continue;
+      if (isEyewear(parts[i].name) || isEyewear(parts[j].name)) continue;
       const a = toManifold(wasm, parts[i].mesh.positions, parts[i].mesh.indices);
       const b = toManifold(wasm, parts[j].mesh.positions, parts[j].mesh.indices);
       if (!a || !b) continue;
@@ -190,37 +190,256 @@ function snapAssemblyParts(parts) {
   return parts;
 }
 
+const EYEWEAR = /glass|glases|shade|nerd|trippy|matrix|visor|(^|_)vr($|_)|eyes_3d|eye_mask/;
+
+function isEyewear(name = '') {
+  return EYEWEAR.test(name);
+}
+
+function extruderNumber(value) {
+  const n = Number.parseInt(String(value ?? 1), 10);
+  return Number.isFinite(n) && n > 0 ? n : 1;
+}
+
 function unionPartsByExtruder(wasm, parts) {
   const groups = new Map();
   parts.forEach((part) => {
-    const key = `${part.extruder || 1}:${part.name}`;
+    const key = `${extruderNumber(part.extruder)}:${part.name}`;
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(part);
   });
   const merged = [];
-  groups.forEach((group, extruder) => {
+  groups.forEach((group) => {
     const solids = group.map((part) => part.solid || toManifold(wasm, part.mesh.positions, part.mesh.indices));
     const united = unionSolids(solids);
     if (united) {
       merged.push({
         name: group.map((p) => p.name).join('+'),
-        extruder,
+        extruder: extruderNumber(group[0].extruder),
         hex: group[0].hex,
         mesh: manifoldToMesh(united),
         solid: united,
       });
     } else {
-      merged.push(...group);
+      merged.push(...group.map((part) => ({ ...part, extruder: extruderNumber(part.extruder) })));
     }
   });
   return merged;
 }
 
+function rayThickness(mesh, samples = 70) {
+  const p = mesh.positions;
+  const idx = mesh.indices;
+  const triCount = idx.length / 3;
+  if (triCount < 4) return 0;
+  const step = Math.max(1, Math.floor(triCount / samples));
+  const hits = [];
+  const hit = (ox, oy, oz, dx, dy, dz) => {
+    let best = Infinity;
+    for (let i = 0; i < idx.length; i += 3) {
+      const ax = p[idx[i] * 3]; const ay = p[idx[i] * 3 + 1]; const az = p[idx[i] * 3 + 2];
+      const bx = p[idx[i + 1] * 3]; const by = p[idx[i + 1] * 3 + 1]; const bz = p[idx[i + 1] * 3 + 2];
+      const cx = p[idx[i + 2] * 3]; const cy = p[idx[i + 2] * 3 + 1]; const cz = p[idx[i + 2] * 3 + 2];
+      const e1x = bx - ax; const e1y = by - ay; const e1z = bz - az;
+      const e2x = cx - ax; const e2y = cy - ay; const e2z = cz - az;
+      const px = dy * e2z - dz * e2y;
+      const py = dz * e2x - dx * e2z;
+      const pz = dx * e2y - dy * e2x;
+      const det = e1x * px + e1y * py + e1z * pz;
+      if (Math.abs(det) < 1e-8) continue;
+      const inv = 1 / det;
+      const tx = ox - ax; const ty = oy - ay; const tz = oz - az;
+      const u = (tx * px + ty * py + tz * pz) * inv;
+      if (u < 0 || u > 1) continue;
+      const qx = ty * e1z - tz * e1y;
+      const qy = tz * e1x - tx * e1z;
+      const qz = tx * e1y - ty * e1x;
+      const v = (dx * qx + dy * qy + dz * qz) * inv;
+      if (v < 0 || u + v > 1) continue;
+      const t = (e2x * qx + e2y * qy + e2z * qz) * inv;
+      if (t > 0.04 && t < best) best = t;
+    }
+    return best;
+  };
+  for (let t = 0; t < triCount; t += step) {
+    const i = t * 3;
+    const ax = p[idx[i] * 3]; const ay = p[idx[i] * 3 + 1]; const az = p[idx[i] * 3 + 2];
+    const bx = p[idx[i + 1] * 3]; const by = p[idx[i + 1] * 3 + 1]; const bz = p[idx[i + 1] * 3 + 2];
+    const cx = p[idx[i + 2] * 3]; const cy = p[idx[i + 2] * 3 + 1]; const cz = p[idx[i + 2] * 3 + 2];
+    const nx = (by - ay) * (cz - az) - (bz - az) * (cy - ay);
+    const ny = (bz - az) * (cx - ax) - (bx - ax) * (cz - az);
+    const nz = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+    const len = Math.hypot(nx, ny, nz) || 1;
+    const ox = (ax + bx + cx) / 3 - (nx / len) * 0.03;
+    const oy = (ay + by + cy) / 3 - (ny / len) * 0.03;
+    const oz = (az + bz + cz) / 3 - (nz / len) * 0.03;
+    const dist = hit(ox, oy, oz, -nx / len, -ny / len, -nz / len);
+    if (dist > 0.05 && dist < 6) hits.push(dist);
+  }
+  if (!hits.length) {
+    const area = meshArea(mesh);
+    return area > 0 ? (2 * meshVolume(mesh)) / area : 0;
+  }
+  hits.sort((a, b) => a - b);
+  return hits[Math.floor(hits.length * 0.35)];
+}
+
+function solidifyEyewear(wasm, mesh) {
+  const solid = toManifold(wasm, mesh.positions, mesh.indices);
+  if (solid) return { mesh: manifoldToMesh(solid), solid };
+  const shell = solidifyOpenShell(mesh, 1.0);
+  const thickSolid = toManifold(wasm, shell.positions, shell.indices);
+  if (thickSolid) return { mesh: manifoldToMesh(thickSolid), solid: thickSolid };
+  return { mesh, solid: null };
+}
+
+function thickenEyewear(wasm, part) {
+  let solid = part.solid;
+  let mesh = part.mesh;
+  if (!solid) {
+    const repaired = solidifyEyewear(wasm, mesh);
+    solid = repaired.solid;
+    mesh = repaired.mesh;
+  }
+  if (!solid) return { ...part, mesh, solid };
+  let width = rayThickness(mesh);
+  // Grow only until the frame is printable. Stop at 1.5 mm so lens openings stay open.
+  for (let pass = 0; pass < 2 && width < 0.8; pass += 1) {
+    const radius = Math.min(0.32, Math.max(0.12, (1.15 - width) / 2));
+    const ball = wasm.Manifold.sphere(radius, 16);
+    const thick = tryBoolean(() => solid.minkowskiSum(ball));
+    ball.delete?.();
+    if (!thick) break;
+    solid = thick;
+    mesh = manifoldToMesh(solid);
+    width = rayThickness(mesh);
+  }
+  return { ...part, solid, mesh, frameWidth: width };
+}
+
+function nearestToward(partMesh, hostMesh) {
+  const pv = partMesh.positions;
+  const hv = hostMesh.positions;
+  let best = null;
+  const pStep = Math.max(1, Math.floor(pv.length / 3 / 120));
+  const hStep = Math.max(1, Math.floor(hv.length / 3 / 180));
+  for (let i = 0; i < pv.length; i += 3 * pStep) {
+    for (let j = 0; j < hv.length; j += 3 * hStep) {
+      const dx = hv[j] - pv[i];
+      const dy = hv[j + 1] - pv[i + 1];
+      const dz = hv[j + 2] - pv[i + 2];
+      const d = Math.hypot(dx, dy, dz);
+      if (!best || d < best.d) {
+        best = { d, dx, dy, dz, px: pv[i], py: pv[i + 1], pz: pv[i + 2], hx: hv[j], hy: hv[j + 1], hz: hv[j + 2] };
+      }
+    }
+  }
+  return best;
+}
+
+function overlapVolume(wasm, a, b) {
+  if (!a || !b) return 0;
+  const hit = tryBoolean(() => a.intersect(b));
+  if (!hit) return 0;
+  const volume = hit.volume();
+  hit.delete?.();
+  return volume;
+}
+
+function bridgeSolid(wasm, from, to, radius = 0.55) {
+  const a = wasm.Manifold.sphere(radius, 12).translate(from);
+  const b = wasm.Manifold.sphere(radius, 12).translate(to);
+  return wasm.Manifold.hull([a, b]);
+}
+
+function fuseEyewearToHead(wasm, parts) {
+  const head = parts.find((part) => /type_|_head|hoodie_up/.test(part.name) && (part.solid || part.mesh));
+  if (!head) return parts;
+  if (!head.solid) head.solid = toManifold(wasm, head.mesh.positions, head.mesh.indices);
+  if (!head.solid) return parts;
+  return parts.map((part) => {
+    if (!isEyewear(part.name)) return part;
+    let solid = part.solid || toManifold(wasm, part.mesh.positions, part.mesh.indices);
+    if (!solid) return part;
+    for (let step = 0; step < 6; step += 1) {
+      if (overlapVolume(wasm, solid, head.solid) > 0.12) break;
+      const near = nearestToward(manifoldToMesh(solid), manifoldToMesh(head.solid));
+      if (!near) break;
+      const len = Math.hypot(near.dx, near.dy, near.dz) || 1;
+      const travel = Math.min(near.d + 0.45, 2.4);
+      let dx = (near.dx / len) * travel;
+      let dy = (near.dy / len) * travel;
+      let dz = (near.dz / len) * travel;
+      // Seat the frames into the face without sliding them off the eyes.
+      const lateral = Math.hypot(dx, dz);
+      if (lateral > 0.8) {
+        const scale = 0.8 / lateral;
+        dx *= scale;
+        dz *= scale;
+      }
+      solid = solid.translate([dx, dy, dz]);
+    }
+    if (overlapVolume(wasm, solid, head.solid) < 0.12) {
+      const near = nearestToward(manifoldToMesh(solid), manifoldToMesh(head.solid));
+      if (near) {
+        const bridge = bridgeSolid(
+          wasm,
+          [near.px, near.py, near.pz],
+          [near.hx, near.hy, near.hz],
+          0.55,
+        );
+        const joined = tryBoolean(() => solid.add(bridge));
+        if (joined) solid = joined;
+      }
+    }
+    return { ...part, solid, mesh: manifoldToMesh(solid) };
+  });
+}
+
+function unionEyewearIntoHead(wasm, parts) {
+  const head = parts.find((part) => /type_|_head|hoodie_up/.test(part.name));
+  if (!head) return parts;
+  let solid = head.solid || toManifold(wasm, head.mesh.positions, head.mesh.indices);
+  if (!solid) return parts;
+  const kept = [];
+  parts.forEach((part) => {
+    if (part === head || !isEyewear(part.name)) {
+      if (part !== head) kept.push(part);
+      return;
+    }
+    const eye = part.solid || toManifold(wasm, part.mesh.positions, part.mesh.indices);
+    const fused = eye ? tryBoolean(() => solid.add(eye)) : null;
+    if (fused) {
+      solid = fused;
+      head.name = `${head.name}+${part.name}`;
+    } else {
+      kept.push(part);
+    }
+  });
+  head.solid = solid;
+  head.mesh = manifoldToMesh(solid);
+  return [head, ...kept];
+}
+
+function unionAssemblySolid(wasm, parts) {
+  const solids = parts.map((part) => toManifold(wasm, part.mesh.positions, part.mesh.indices)).filter(Boolean);
+  const united = unionSolids(solids);
+  if (!united) return parts;
+  return [{
+    name: parts.map((part) => part.name).join('+'),
+    extruder: 1,
+    hex: parts[0]?.hex || '#F5F5F5',
+    mesh: manifoldToMesh(united),
+    solid: united,
+  }];
+}
+
 function thickenThinMesh(mesh, name = '') {
+  if (isEyewear(name)) return mesh;
   const area = meshArea(mesh);
   const volume = meshVolume(mesh);
   const meanThickness = area > 0 ? (2 * volume) / area : 1;
-  const delicate = /watch|eye|mouth|hat|smoke|signature|headphone/.test(name) && !/glass|glases|shade|nerd/.test(name);
+  const delicate = /watch|eye|mouth|hat|smoke|signature|headphone/.test(name);
   if (meanThickness >= 0.8 && !delicate) return mesh;
   const grow = delicate ? 0.5 : Math.min(0.55, Math.max(0.22, (0.9 - meanThickness) / 2));
   return inflateMesh(mesh, grow);
@@ -326,6 +545,7 @@ function normalizeAssembly(parts) {
   const dz = -bounds.min[2];
   parts.forEach((p) => {
     p.mesh = translateMesh(p.mesh, dx, dy, dz);
+    if (p.solid) p.solid = p.solid.translate([dx, dy, dz]);
   });
   return mergeBounds(parts.map((p) => meshBounds(p.mesh)));
 }
@@ -496,7 +716,7 @@ export async function buildPrintExport({ liveRoot, options, onProgress }) {
       ...part,
       positions: yUpToZUp(thickenThinMesh({ positions: part.positions, indices: part.indices }, part.name).positions),
     };
-    const repaired = solidOrMesh(wasm, converted);
+    const repaired = isEyewear(part.name) ? solidifyEyewear(wasm, converted) : solidOrMesh(wasm, converted);
     return {
       ...part,
       mesh: repaired.mesh,
@@ -558,70 +778,8 @@ export async function buildPrintExport({ liveRoot, options, onProgress }) {
     return part;
   });
 
-  const eyewear = /glass|shade|nerd|trippy|matrix|visor|(^|_)vr($|_)|eyes_3d|eye_mask/;
-  headSolids = headSolids.map((part) => {
-    if (!eyewear.test(part.name) || !part.solid) return part;
-    // Sphere radius 0.4 mm adds 0.8 mm of thickness in exported millimetres,
-    // so frames stay printable after the Micro 54 mm scale-down.
-    const ball = wasm.Manifold.sphere(0.4, 16);
-    let thick = tryBoolean(() => part.solid.minkowskiSum(ball));
-    ball.delete?.();
-    if (!thick) return part;
-    const thickMesh = manifoldToMesh(thick);
-    const mean = meshArea(thickMesh) > 0 ? (2 * meshVolume(thickMesh)) / meshArea(thickMesh) : 1;
-    if (mean < 0.8) {
-      const extra = wasm.Manifold.sphere(0.25, 12);
-      const again = tryBoolean(() => thick.minkowskiSum(extra));
-      extra.delete?.();
-      if (again) thick = again;
-    }
-    return { ...part, solid: thick, mesh: manifoldToMesh(thick) };
-  });
-
-  const headHost = headSolids.find((part) => part.name.includes('type_') || part.name.endsWith('_head'));
-  if (headHost?.solid) {
-    headSolids = headSolids.map((part) => {
-      if (!eyewear.test(part.name) || !part.solid) return part;
-      const hostMesh = manifoldToMesh(headHost.solid);
-      let solid = part.solid;
-      const gapOf = (mesh) => {
-        let best = Infinity;
-        const pv = mesh.positions;
-        const hv = hostMesh.positions;
-        const pStep = Math.max(1, Math.floor(pv.length / 3 / 90));
-        const hStep = Math.max(1, Math.floor(hv.length / 3 / 140));
-        for (let i = 0; i < pv.length; i += 3 * pStep) {
-          for (let j = 0; j < hv.length; j += 3 * hStep) {
-            const d = Math.hypot(pv[i] - hv[j], pv[i + 1] - hv[j + 1], pv[i + 2] - hv[j + 2]);
-            if (d < best) best = d;
-          }
-        }
-        return best;
-      };
-      for (let step = 0; step < 10; step += 1) {
-        const partMesh = manifoldToMesh(solid);
-        const gap = gapOf(partMesh);
-        if (gap <= 0.04) break;
-        const pv = partMesh.positions;
-        const hv = hostMesh.positions;
-        let nearest = null;
-        const pStep = Math.max(1, Math.floor(pv.length / 3 / 90));
-        const hStep = Math.max(1, Math.floor(hv.length / 3 / 140));
-        for (let i = 0; i < pv.length; i += 3 * pStep) {
-          for (let j = 0; j < hv.length; j += 3 * hStep) {
-            const d = Math.hypot(pv[i] - hv[j], pv[i + 1] - hv[j + 1], pv[i + 2] - hv[j + 2]);
-            if (!nearest || d < nearest.d) nearest = { d, dx: hv[j] - pv[i], dy: hv[j + 1] - pv[i + 1], dz: hv[j + 2] - pv[i + 2] };
-          }
-        }
-        const len = Math.hypot(nearest.dx, nearest.dy, nearest.dz) || 1;
-        const travel = Math.min(gap + 0.2, 1.0);
-        const trial = solid.translate([(nearest.dx / len) * travel, (nearest.dy / len) * travel, (nearest.dz / len) * travel]);
-        if (gapOf(manifoldToMesh(trial)) >= gap - 0.01) break;
-        solid = trial;
-      }
-      return { ...part, solid, mesh: manifoldToMesh(solid) };
-    });
-  }
+  headSolids = headSolids.map((part) => (isEyewear(part.name) ? thickenEyewear(wasm, part) : part));
+  headSolids = fuseEyewearToHead(wasm, headSolids);
 
   const bodyForFeet = concatMeshes(bodySolids.map((p) => p.mesh));
   const flattenedBody = bodySolids.map((part) => {
@@ -660,43 +818,12 @@ export async function buildPrintExport({ liveRoot, options, onProgress }) {
     const repaired = solidOrMesh(wasm, part.mesh);
     return { ...part, mesh: repaired.mesh, solid: repaired.solid };
   })), colorMode));
-  const headReady = unionPartsByExtruder(wasm, applyColorMode(headPrint.map((part) => {
-    const repaired = solidOrMesh(wasm, part.mesh);
-    let solid = repaired.solid || toManifold(wasm, repaired.mesh.positions, repaired.mesh.indices);
-    let mesh = repaired.mesh;
-    if (/glass|glases|shade|nerd|trippy|matrix|visor|eyes_3d|eye_mask/.test(part.name)) {
-      if (!solid) {
-        const shell = solidifyOpenShell(mesh, 1.1);
-        solid = toManifold(wasm, shell.positions, shell.indices);
-        if (solid) mesh = manifoldToMesh(solid);
-      }
-      if (solid) {
-        const ball = wasm.Manifold.sphere(0.4, 16);
-        const thick = tryBoolean(() => solid.minkowskiSum(ball));
-        ball.delete?.();
-        if (thick) {
-          solid = thick;
-          mesh = manifoldToMesh(thick);
-        }
-      }
-    }
-    return { ...part, mesh, solid };
+  let headReady = unionPartsByExtruder(wasm, applyColorMode(headPrint.map((part) => {
+    const repaired = isEyewear(part.name) ? solidifyEyewear(wasm, part.mesh) : solidOrMesh(wasm, part.mesh);
+    return { ...part, mesh: repaired.mesh, solid: repaired.solid };
   }), colorMode));
-  const fusedHead = headReady.find((part) => /type_|_head|hoodie_up/.test(part.name));
-  if (fusedHead) {
-    const hc = meshBounds(fusedHead.mesh);
-    const headCenter = [(hc.min[0] + hc.max[0]) / 2, (hc.min[1] + hc.max[1]) / 2, (hc.min[2] + hc.max[2]) / 2];
-    headReady.forEach((part) => {
-      if (part === fusedHead || !/glass|glases|shade|nerd|trippy|matrix|visor|eyes_3d|eye_mask/.test(part.name)) return;
-      const pc = meshBounds(part.mesh);
-      const partCenter = [(pc.min[0] + pc.max[0]) / 2, (pc.min[1] + pc.max[1]) / 2, (pc.min[2] + pc.max[2]) / 2];
-      const dir = [headCenter[0] - partCenter[0], headCenter[1] - partCenter[1], headCenter[2] - partCenter[2]];
-      const len = Math.hypot(...dir) || 1;
-      // Close a sub-millimetre gap so the thickened frames touch the head.
-      part.mesh = translateMesh(part.mesh, (dir[0] / len) * 0.7, (dir[1] / len) * 0.7, (dir[2] / len) * 0.7);
-      part.solid = toManifold(wasm, part.mesh.positions, part.mesh.indices);
-    });
-  }
+  headReady = fuseEyewearToHead(wasm, headReady);
+  if (colorMode === 'single') headReady = unionEyewearIntoHead(wasm, headReady);
   const baseReady = basePrint.map((part) => {
     const repaired = solidOrMesh(wasm, part.mesh);
     return { ...part, mesh: repaired.mesh, solid: repaired.solid };
@@ -777,7 +904,8 @@ export async function exportPrintFiles({ liveRoot, options, onProgress }) {
     const plates = built.packed.plates;
     plates.forEach((plate, plateIndex) => {
       plate.forEach((asm) => {
-        const merged = concatMeshes(asm.parts.map((p) => {
+        const united = unionAssemblySolid(built.wasm, asm.parts);
+        const merged = concatMeshes(united.map((p) => {
           const [ox, oy, oz] = asm.plateOffset || [0, 0, 0];
           return { positions: translatePositions(p.mesh.positions, ox, oy, oz), indices: p.mesh.indices };
         }));
@@ -801,15 +929,21 @@ export async function exportPrintFiles({ liveRoot, options, onProgress }) {
   }
 
   onProgress?.('Writing 3MF…');
-  const printablePlates = options.brand === 'prusa'
+  const printablePlates = options.brand === 'prusa' || options.colorMode === 'single'
     ? built.packed.plates.map((plate) => plate.map((asm) => ({
       ...asm,
-      parts: [{
-        name: asm.name,
-        extruder: 1,
-        hex: asm.parts[0]?.hex || '#F5F5F5',
-        mesh: concatMeshes(asm.parts.map((part) => part.mesh)),
-      }],
+      parts: (() => {
+        const united = unionAssemblySolid(built.wasm, asm.parts);
+        if (united.length === 1) {
+          return [{ ...united[0], name: asm.name, extruder: 1 }];
+        }
+        return [{
+          name: asm.name,
+          extruder: 1,
+          hex: asm.parts[0]?.hex || '#F5F5F5',
+          mesh: concatMeshes(asm.parts.map((part) => part.mesh)),
+        }];
+      })(),
     })))
     : built.packed.plates;
   if (printablePlates.length === 1) {

@@ -48,8 +48,8 @@ function bambuProjectSettings(slots, bed) {
     brim_type: 'outer_only',
     brim_width: '4',
     enable_prime_tower: slots.length > 1 ? '1' : '0',
-    wipe_tower_x: ['205'],
-    wipe_tower_y: ['175'],
+    wipe_tower_x: [String(width <= 120 ? 70 : width >= 230 ? 205 : Math.max(4, width - 28))],
+    wipe_tower_y: [String(depth <= 120 ? 50 : depth >= 200 ? 175 : Math.max(4, depth - 36))],
     prime_tower_width: '16',
     flush_into_infill: '1',
     flush_into_support: '1',
@@ -121,7 +121,8 @@ export function build3mfFiles({ assemblies, slots, title, brand, bed }) {
       nextId += 1;
       part.objId = pid;
       partIds.push(pid);
-      const matIndex = Math.max(0, (part.extruder || 1) - 1);
+      const extruder = Number.parseInt(String(part.extruder ?? 1), 10);
+      const matIndex = Math.max(0, (Number.isFinite(extruder) && extruder > 0 ? extruder : 1) - 1);
       objectXml.push(
         `<object id="${pid}" type="model" name="${xmlEscape(part.name)}" pid="1" pindex="${matIndex}">${meshXml(part.mesh, matIndex)}</object>`,
       );
@@ -142,14 +143,14 @@ export function build3mfFiles({ assemblies, slots, title, brand, bed }) {
     const partCfg = asm.parts.map((part) => (
       `<part id="${part.objId}" subtype="normal_part">`
       + `<metadata key="name" value="${xmlEscape(part.name)}"/>`
-      + `<metadata key="extruder" value="${part.extruder}"/>`
+      + `<metadata key="extruder" value="${Number.parseInt(String(part.extruder ?? 1), 10) || 1}"/>`
       + `<metadata key="matrix" value="1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1"/>`
       + `<mesh_stat edges_fixed="0" degenerate_facets="0" facets_removed="0" facets_reversed="0" backwards_edges="0"/>`
       + `</part>`
     )).join('');
     configObjects.push(
       `<object id="${aid}"><metadata key="name" value="${xmlEscape(asm.name)}"/>`
-      + `<metadata key="extruder" value="${asm.parts[0]?.extruder || 1}"/>${partCfg}</object>`,
+      + `<metadata key="extruder" value="${Number.parseInt(String(asm.parts[0]?.extruder ?? 1), 10) || 1}"/>${partCfg}</object>`,
     );
     plateInstances.push(
       `<model_instance><metadata key="object_id" value="${aid}"/>`
