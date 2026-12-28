@@ -36,7 +36,8 @@ export function createNeuralTongueDetector(base = '/vendor', alive: () => boolea
         if (closed || !alive()) return;
         ort.env.wasm.numThreads = 1;
         ort.env.wasm.wasmPaths = `${base}/onnxruntime/`;
-        const created = await ort.InferenceSession.create(`${base}/tongue/tongue-keypoint.onnx`, { executionProviders: ['wasm'] });
+        const assetBase = base.replace(/\/avatar\/vendor\/?$/, '/__cursor/assets/avatar/vendor');
+        const created = await ort.InferenceSession.create(`${assetBase}/tongue/tongue-keypoint.onnx`, { executionProviders: ['wasm'] });
         if (closed || !alive()) { await created.release(); return; }
         session = created;
       } catch (error) {

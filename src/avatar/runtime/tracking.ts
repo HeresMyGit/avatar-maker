@@ -139,7 +139,8 @@ export async function createVisionEngine(mp: any, base: string, mode: TrackingMo
   const construct = async (kind: string, delegate: 'GPU' | 'CPU') => {
     const model = kind === 'pose' ? `pose_landmarker_${poseModel}.task` : `${kind}_landmarker.task`;
     const factory = kind === 'face' ? mp.FaceLandmarker : kind === 'pose' ? mp.PoseLandmarker : mp.HandLandmarker;
-    const options: any = { ...settings(kind), baseOptions: { modelAssetPath: `${base}/${model}`, delegate } };
+    const assetBase = base.replace(/\/avatar\/vendor\/?$/, '/__cursor/assets/avatar/vendor');
+    const options: any = { ...settings(kind), baseOptions: { modelAssetPath: `${assetBase}/${model}`, delegate } };
     if (delegate === 'GPU') {
       if (typeof OffscreenCanvas !== 'undefined') options.canvas = new OffscreenCanvas(1, 1);
       else if (typeof document !== 'undefined') options.canvas = document.createElement('canvas');
