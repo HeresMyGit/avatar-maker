@@ -31,7 +31,7 @@ import {
 import { build3mfFiles } from './write3mf';
 import { meshToBinaryStl } from './writeStl';
 
-const MODEL_GLB_URL = `${import.meta.env.BASE_URL}avatar/mfermashup.glb`;
+const MODEL_GLB_URL = `${import.meta.env.BASE_URL}__cursor/assets/avatar/mfermashup.glb`;
 
 export const BED_PRESETS = {
   bambu: {

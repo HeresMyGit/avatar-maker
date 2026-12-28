@@ -11,6 +11,13 @@
 /build
 /dist
 
+# Large publish assets served from app storage
+/public/__cursor/assets
+/public/avatar/mfermashup.glb
+/public/avatar/vendor/**/*.wasm
+/public/avatar/vendor/**/*.task
+/public/avatar/vendor/**/*.onnx
+
 # Misc
 .DS_Store
 .env

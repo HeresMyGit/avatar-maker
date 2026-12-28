@@ -9,7 +9,7 @@ import { applyTraitVisibility } from '../avatar/traits';
 import { createAvatarDriver } from '../avatar/runtime';
 import { exportAvatar } from '../avatar/export-avatar';
 
-const GLB_URL = `${import.meta.env.BASE_URL}avatar/mfermashup.glb?v=0f54c685044d`;
+const GLB_URL = `${import.meta.env.BASE_URL}__cursor/assets/avatar/mfermashup.glb?v=0f54c685044d`;
 const LOADING_MODEL_URL = `${import.meta.env.BASE_URL}sartoshi-head.glb`;
 
 // Cache the pristine GLTFLoader result, including top-level rig metadata.
