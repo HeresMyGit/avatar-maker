@@ -9,9 +9,7 @@ export const NETWORKS = {
     name: sepolia.name,
     network: 'sepolia',
     nativeCurrency: sepolia.nativeCurrency,
-    rpcUrl: import.meta.env.VITE_INFURA_PROJECT_ID 
-      ? `https://sepolia.infura.io/v3/${import.meta.env.VITE_INFURA_PROJECT_ID}`
-      : 'https://rpc.sepolia.org'
+    rpcUrl: 'https://rpc.sepolia.org'
   }
 };
 
@@ -23,20 +21,8 @@ const publicClient = createPublicClient({
   transport: http(NETWORKS.SEPOLIA.rpcUrl)
 });
 
-// Add debug logging
-console.log('Environment variables:', {
-  CONTRACT_ADDRESS,
-  VITE_CONTRACT_ADDRESS: import.meta.env.VITE_CONTRACT_ADDRESS,
-});
-
-// Add debug logging for network configuration
-console.log('Network configuration:', {
-  rpcUrl: NETWORKS.SEPOLIA.rpcUrl,
-  hasInfuraId: Boolean(import.meta.env.VITE_INFURA_PROJECT_ID)
-});
-
 if (!CONTRACT_ADDRESS) {
-  console.error('Contract address is missing. Available env vars:', import.meta.env);
+  console.error('Contract address is missing.');
 }
 
 const CONTRACT_ABI = [
