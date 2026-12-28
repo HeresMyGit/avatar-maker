@@ -30,6 +30,16 @@ export default defineConfig({
       'use-sync-external-store/shim/with-selector': 'use-sync-external-store/shim/with-selector.js'
     }
   },
+  assetsInclude: ['**/*.wasm'],
+  optimizeDeps: {
+    exclude: ['manifold-3d'],
+    include: [
+      '@web3modal/wagmi',
+      'wagmi',
+      'viem',
+      'use-sync-external-store/shim/with-selector.js'
+    ]
+  },
   build: {
     outDir: 'dist',
     commonjsOptions: {

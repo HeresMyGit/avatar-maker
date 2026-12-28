@@ -510,6 +510,8 @@ const CharacterPreview = forwardRef(({ selectedTraits, themeColor: themecolor },
       });
     },
 
+    getPrintRoot: () => (modelLoaded ? sceneRootRef.current : null),
+
     exportScene: async (exportType = 'animated') => {
       if (!modelLoaded || !sceneRootRef.current) {
         console.warn('Model not fully loaded yet');

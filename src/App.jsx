@@ -1,4 +1,4 @@
-import { useState, useRef, useMemo, useEffect } from 'react';
+import { useState, useRef, useMemo, useEffect, useCallback } from 'react';
 import { BrowserRouter as Router, Routes, Route, Link, useLocation } from 'react-router-dom';
 import styled from '@emotion/styled';
 import { Canvas } from '@react-three/fiber';
@@ -16,6 +16,8 @@ import { css, keyframes } from '@emotion/react';
 import { useNavigate } from 'react-router-dom';
 import { COLOR_MAP } from './config/colors';
 import CharacterCreator from './components/CharacterCreator';
+import PrintExportModal from './components/PrintExportModal';
+import { exportPrintFiles, preparePrintMeshes, previewPrintPalette } from './print/exportPrint';
 import { generateMetadata, saveAndUpload } from './utils/minting';
 import { useAccount, usePublicClient, useWalletClient } from 'wagmi';
 import { mintNFT, getMintPrice } from './utils/contract';
@@ -615,6 +617,10 @@ function Creator({ themeColor, setThemeColor }) {
   const [showExportDropdown, setShowExportDropdown] = useState(false);
   const [showPriceModal, setShowPriceModal] = useState(false);
   const [selectedPrice, setSelectedPrice] = useState(null);
+  const [showPrintModal, setShowPrintModal] = useState(false);
+  const [isPrintExporting, setIsPrintExporting] = useState(false);
+  const [printStatus, setPrintStatus] = useState('');
+  const printPreviewCache = useRef(null);
 
   // Web3 hooks
   const { isConnected } = useAccount();
@@ -649,6 +655,10 @@ function Creator({ themeColor, setThemeColor }) {
       setThemeColor(newThemeColor);
     }
   }, [selectedTraits.background]);
+
+  useEffect(() => {
+    printPreviewCache.current = null;
+  }, [selectedTraits]);
 
   const handleTraitChange = (traitType, value) => {
     const newTraits = characterCreatorRef.current.handleTraitChange(traitType, value);
@@ -708,6 +718,35 @@ function Creator({ themeColor, setThemeColor }) {
         console.error('Export failed:', error);
       }
       setIsExporting(false);
+    }
+  };
+
+  const loadPrintPreview = useCallback(async (colorCount) => {
+    const root = previewRef.current?.getPrintRoot?.();
+    if (!root) throw new Error('Avatar is still loading');
+    if (!printPreviewCache.current) {
+      printPreviewCache.current = await preparePrintMeshes(root);
+    }
+    return previewPrintPalette(printPreviewCache.current.meshes, colorCount);
+  }, []);
+
+  const handlePrintExport = async (options) => {
+    const root = previewRef.current?.getPrintRoot?.();
+    if (!root) return;
+    setIsPrintExporting(true);
+    setPrintStatus('Preparing print files…');
+    try {
+      await exportPrintFiles({
+        liveRoot: root,
+        options,
+        onProgress: setPrintStatus,
+      });
+      setPrintStatus('Download started');
+    } catch (error) {
+      console.error('3D print export failed:', error);
+      setPrintStatus(error.message || '3D print export failed');
+    } finally {
+      setIsPrintExporting(false);
     }
   };
 
@@ -839,6 +878,18 @@ function Creator({ themeColor, setThemeColor }) {
               </DropdownOption>
             </ExportDropdown>
           </ExportDropdownContainer>
+          <Button
+            onClick={() => {
+              setPrintStatus('');
+              setShowPrintModal(true);
+            }}
+            disabled={!hasSelectedTraits || isPrintExporting}
+            themeColor={themeColor}
+            data-testid="print-export-button"
+          >
+            <span>🖨️</span>
+            <span>3D Print</span>
+          </Button>
           <Button 
             variant="primary"
             onClick={handleMintClick}
@@ -870,6 +921,19 @@ function Creator({ themeColor, setThemeColor }) {
           themeColor={themeColor}
         />
       </SelectorSection>
+
+      {showPrintModal && (
+        <PrintExportModal
+          themeColor={themeColor}
+          exporting={isPrintExporting}
+          status={printStatus}
+          loadPreview={loadPrintPreview}
+          onClose={() => {
+            if (!isPrintExporting) setShowPrintModal(false);
+          }}
+          onExport={handlePrintExport}
+        />
+      )}
 
       {showPriceModal && (
         <ModalOverlay onClick={() => setShowPriceModal(false)}>
