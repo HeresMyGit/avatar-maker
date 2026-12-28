@@ -19,14 +19,17 @@ import {
   translatePositions,
   yUpToZUp,
   clipMeshByCentroid,
+  solidifyOpenShell,
 } from './meshUtils';
 import {
+  hullFromMesh,
   makeDPeg,
   makeDisplayBase,
   manifoldToMesh,
   toManifold,
   trimBelow,
   tryBoolean,
+  unionSolids,
 } from './manifoldOps';
 import { build3mfFiles } from './write3mf';
 import { meshToBinaryStl } from './writeStl';
@@ -78,8 +81,134 @@ function translateMesh(mesh, dx, dy, dz) {
 
 function solidOrMesh(wasm, mesh) {
   const solid = toManifold(wasm, mesh.positions, mesh.indices);
-  if (!solid) return { mesh, solid: null };
-  return { mesh: manifoldToMesh(solid), solid };
+  if (solid) return { mesh: manifoldToMesh(solid), solid };
+  const thickened = solidifyOpenShell(mesh, 0.8);
+  const thickSolid = toManifold(wasm, thickened.positions, thickened.indices);
+  if (thickSolid) return { mesh: manifoldToMesh(thickSolid), solid: thickSolid };
+  const hull = hullFromMesh(wasm, mesh.positions);
+  if (hull) return { mesh: manifoldToMesh(hull), solid: hull };
+  return { mesh, solid: null };
+}
+
+function dropPartsToBed(parts) {
+  parts.forEach((part) => {
+    const z = meshBounds(part.mesh).min[2];
+    if (z > 0.02) part.mesh = translateMesh(part.mesh, 0, 0, -z);
+  });
+  return parts;
+}
+
+function carveHeadClearance(wasm, parts) {
+  const head = parts.find((part) => /type_|_head|hoodie_up/.test(part.name));
+  if (!head) return parts;
+  let solid = toManifold(wasm, head.mesh.positions, head.mesh.indices);
+  if (!solid) return parts;
+  parts.forEach((part) => {
+    if (part === head) return;
+    const other = toManifold(wasm, part.mesh.positions, part.mesh.indices);
+    if (!other) return;
+    const cut = tryBoolean(() => solid.subtract(other));
+    if (cut) solid = cut;
+  });
+  head.solid = solid;
+  head.mesh = manifoldToMesh(solid);
+  return parts;
+}
+
+function separateOverlaps(wasm, parts) {
+  for (let i = 0; i < parts.length; i += 1) {
+    for (let j = i + 1; j < parts.length; j += 1) {
+      const a = toManifold(wasm, parts[i].mesh.positions, parts[i].mesh.indices);
+      const b = toManifold(wasm, parts[j].mesh.positions, parts[j].mesh.indices);
+      if (!a || !b) continue;
+      const hit = tryBoolean(() => a.intersect(b));
+      if (!hit || hit.volume() < 0.2) continue;
+      const trimmed = tryBoolean(() => b.subtract(a));
+      if (!trimmed) continue;
+      parts[j] = { ...parts[j], solid: trimmed, mesh: manifoldToMesh(trimmed) };
+      parts[i] = { ...parts[i], solid: a, mesh: parts[i].mesh };
+    }
+  }
+  return parts;
+}
+
+function minVertexGap(a, b) {
+  let best = Infinity;
+  const stepA = Math.max(1, Math.floor(a.length / 3 / 180));
+  const stepB = Math.max(1, Math.floor(b.length / 3 / 220));
+  for (let i = 0; i < a.length; i += 3 * stepA) {
+    for (let j = 0; j < b.length; j += 3 * stepB) {
+      const dx = a[i] - b[j];
+      const dy = a[i + 1] - b[j + 1];
+      const dz = a[i + 2] - b[j + 2];
+      const d = Math.hypot(dx, dy, dz);
+      if (d < best) best = d;
+    }
+  }
+  return best;
+}
+
+function snapAssemblyParts(parts) {
+  if (parts.length < 2) return parts;
+  const grounded = new Set();
+  parts.forEach((part, idx) => {
+    if (meshBounds(part.mesh).min[2] <= 0.25) grounded.add(idx);
+  });
+  if (!grounded.size) grounded.add(0);
+  for (let pass = 0; pass < 4; pass += 1) {
+    parts.forEach((part, idx) => {
+      if (grounded.has(idx)) return;
+      let best = null;
+      parts.forEach((other, j) => {
+        if (j === idx) return;
+        if (!grounded.has(j) && meshBounds(other.mesh).min[2] > 0.4) return;
+        const gap = minVertexGap(part.mesh.positions, other.mesh.positions);
+        if (!best || gap < best.gap) best = { j, gap, other };
+      });
+      if (!best || best.gap <= 0.08) {
+        if (best && best.gap <= 0.35) grounded.add(idx);
+        return;
+      }
+      const a = meshBounds(part.mesh);
+      const b = meshBounds(best.other.mesh);
+      const ac = [(a.min[0] + a.max[0]) / 2, (a.min[1] + a.max[1]) / 2, (a.min[2] + a.max[2]) / 2];
+      const bc = [(b.min[0] + b.max[0]) / 2, (b.min[1] + b.max[1]) / 2, (b.min[2] + b.max[2]) / 2];
+      const vx = bc[0] - ac[0];
+      const vy = bc[1] - ac[1];
+      const vz = bc[2] - ac[2];
+      const len = Math.hypot(vx, vy, vz) || 1;
+      const travel = Math.min(best.gap + 0.35, 8);
+      part.mesh = translateMesh(part.mesh, (vx / len) * travel, (vy / len) * travel, (vz / len) * travel);
+      grounded.add(idx);
+    });
+  }
+  return parts;
+}
+
+function unionPartsByExtruder(wasm, parts) {
+  const groups = new Map();
+  parts.forEach((part) => {
+    const key = part.extruder || 1;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(part);
+  });
+  const merged = [];
+  groups.forEach((group, extruder) => {
+    const solids = group.map((part) => part.solid || toManifold(wasm, part.mesh.positions, part.mesh.indices));
+    const united = unionSolids(solids);
+    if (united) {
+      merged.push({
+        name: group.map((p) => p.name).join('+'),
+        extruder,
+        hex: group[0].hex,
+        mesh: manifoldToMesh(united),
+        solid: united,
+      });
+    } else {
+      merged.push(...group);
+    }
+  });
+  return merged;
 }
 
 function flattenFeet(mesh, zEps) {
@@ -93,6 +222,7 @@ function flattenFeet(mesh, zEps) {
 }
 
 function normalizeAssembly(parts) {
+  if (!parts.length) return { min: [0, 0, 0], max: [0, 0, 0], size: [0, 0, 0] };
   const bounds = mergeBounds(parts.map((p) => meshBounds(p.mesh)));
   const dx = -(bounds.min[0] + bounds.max[0]) / 2;
   const dy = -(bounds.min[1] + bounds.max[1]) / 2;
@@ -104,7 +234,7 @@ function normalizeAssembly(parts) {
 }
 
 function packAssemblies(assemblies, bed) {
-  const margin = Math.max(4, Math.min(bed.x, bed.y) * 0.04);
+  const margin = Math.max(8, Math.min(bed.x, bed.y) * 0.05);
   const gap = Math.max(3, margin * 0.6);
   const sizes = assemblies.map((asm) => {
     const b = mergeBounds(asm.parts.map((p) => meshBounds(p.mesh)));
@@ -151,6 +281,7 @@ function packAssemblies(assemblies, bed) {
       normalizeAssembly(asm.parts);
     });
     placed = fits(1);
+    if (!placed) return { fits: false, scale: 1, plates: [assemblies] };
   }
   assemblies.forEach((asm, i) => {
     asm.plateOffset = [placed[i].x, placed[i].y, placed[i].z];
@@ -361,19 +492,54 @@ export async function buildPrintExport({ liveRoot, options, onProgress }) {
     mesh: baseMesh,
   }];
 
-  normalizeAssembly(bodyPrint);
-  normalizeAssembly(headPrint);
-  normalizeAssembly(basePrint);
+  const bodyReady = unionPartsByExtruder(wasm, snapAssemblyParts(bodyPrint.map((part) => {
+    const repaired = solidOrMesh(wasm, part.mesh);
+    return { ...part, mesh: repaired.mesh, solid: repaired.solid };
+  })));
+  const headReady = unionPartsByExtruder(wasm, snapAssemblyParts(headPrint.map((part) => {
+    const repaired = solidOrMesh(wasm, part.mesh);
+    return { ...part, mesh: repaired.mesh, solid: repaired.solid };
+  })));
+  const baseReady = basePrint.map((part) => {
+    const repaired = solidOrMesh(wasm, part.mesh);
+    return { ...part, mesh: repaired.mesh, solid: repaired.solid };
+  });
+
+  dropPartsToBed(bodyReady);
+  separateOverlaps(wasm, bodyReady);
+  separateOverlaps(wasm, headReady);
+  carveHeadClearance(wasm, headReady);
+  // Keep the small signature printable by fusing it into the head solid.
+  const headMain = headReady.find((part) => /type_|_head|hoodie_up/.test(part.name));
+  const signature = headReady.find((part) => part.name.includes('signature'));
+  if (headMain?.solid && signature && signature !== headMain) {
+    const sigSolid = signature.solid || toManifold(wasm, signature.mesh.positions, signature.mesh.indices);
+    const fused = sigSolid ? tryBoolean(() => headMain.solid.add(sigSolid)) : null;
+    if (fused) {
+      headMain.solid = fused;
+      headMain.mesh = manifoldToMesh(fused);
+      headMain.name = `${headMain.name}+${signature.name}`;
+      headReady.splice(headReady.indexOf(signature), 1);
+    }
+  }
+  normalizeAssembly(bodyReady);
+  normalizeAssembly(headReady);
+  normalizeAssembly(baseReady);
 
   const assemblies = [
-    { name: 'mfer_body_flat', kind: 'body', parts: bodyPrint, plateOffset: [0, 0, 0] },
-    { name: 'mfer_head_upright', kind: 'head', parts: headPrint, plateOffset: [0, 0, 0] },
-    { name: 'mfer_display_base', kind: 'base', parts: basePrint, plateOffset: [0, 0, 0] },
+    { name: 'mfer_body_flat', kind: 'body', parts: bodyReady, plateOffset: [0, 0, 0] },
+    { name: 'mfer_head_upright', kind: 'head', parts: headReady, plateOffset: [0, 0, 0] },
+    { name: 'mfer_display_base', kind: 'base', parts: baseReady, plateOffset: [0, 0, 0] },
   ];
 
   const packed = splitIfNeeded(assemblies, bed);
   packed.plates.forEach((plate) => {
     plate.forEach((asm) => {
+      if (asm.kind === 'body') {
+        dropPartsToBed(asm.parts);
+        separateOverlaps(wasm, asm.parts);
+        dropPartsToBed(asm.parts);
+      }
       if (!asm.plateOffset) asm.plateOffset = [bed.x / 2, bed.y / 2, 0];
     });
   });
@@ -425,12 +591,24 @@ export async function exportPrintFiles({ liveRoot, options, onProgress }) {
   }
 
   onProgress?.('Writing 3MF…');
-  if (built.packed.plates.length === 1) {
+  const printablePlates = options.brand === 'prusa'
+    ? built.packed.plates.map((plate) => plate.map((asm) => ({
+      ...asm,
+      parts: [{
+        name: asm.name,
+        extruder: 1,
+        hex: asm.parts[0]?.hex || '#F5F5F5',
+        mesh: concatMeshes(asm.parts.map((part) => part.mesh)),
+      }],
+    })))
+    : built.packed.plates;
+  if (printablePlates.length === 1) {
     const files = build3mfFiles({
-      assemblies: built.packed.plates[0],
+      assemblies: printablePlates[0],
       slots,
       title,
       brand: options.brand,
+      bed: built.bed,
     });
     const blob = await zipFiles(files);
     const filename = `mfer-print-${options.brand}-${options.bed}-${stamp}.3mf`;
@@ -439,13 +617,14 @@ export async function exportPrintFiles({ liveRoot, options, onProgress }) {
   }
 
   const outer = new JSZip();
-  for (let i = 0; i < built.packed.plates.length; i += 1) {
-    const files = build3mfFiles({
-      assemblies: built.packed.plates[i],
-      slots,
-      title: `${title} plate ${i + 1}`,
-      brand: options.brand,
-    });
+  for (let i = 0; i < printablePlates.length; i += 1) {
+      const files = build3mfFiles({
+        assemblies: printablePlates[i],
+        slots,
+        title: `${title} plate ${i + 1}`,
+        brand: options.brand,
+        bed: built.bed,
+      });
     const inner = await zipFiles(files);
     outer.file(`mfer-print-${options.brand}-${options.bed}-plate${i + 1}.3mf`, inner);
   }

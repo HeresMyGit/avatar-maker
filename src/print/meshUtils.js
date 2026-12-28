@@ -164,6 +164,80 @@ export function colorDistance(a, b) {
   return (ar - br) ** 2 + (ag - bg) ** 2 + (ab - bb) ** 2;
 }
 
+export function solidifyOpenShell(mesh, thickness = 0.8) {
+  const src = mesh.positions;
+  const idx = mesh.indices;
+  const weld = new Map();
+  const remap = new Int32Array(src.length / 3);
+  const welded = [];
+  const quant = 0.02;
+  for (let i = 0; i < src.length / 3; i += 1) {
+    const key = `${Math.round(src[i * 3] / quant)}_${Math.round(src[i * 3 + 1] / quant)}_${Math.round(src[i * 3 + 2] / quant)}`;
+    if (!weld.has(key)) {
+      weld.set(key, welded.length / 3);
+      welded.push(src[i * 3], src[i * 3 + 1], src[i * 3 + 2]);
+    }
+    remap[i] = weld.get(key);
+  }
+  const faces = [];
+  for (let i = 0; i < idx.length; i += 3) {
+    const a = remap[idx[i]];
+    const b = remap[idx[i + 1]];
+    const c = remap[idx[i + 2]];
+    if (a === b || b === c || a === c) continue;
+    faces.push(a, b, c);
+  }
+  const vertCount = welded.length / 3;
+  const normals = new Float32Array(vertCount * 3);
+  for (let i = 0; i < faces.length; i += 3) {
+    const a = faces[i];
+    const b = faces[i + 1];
+    const c = faces[i + 2];
+    const ax = welded[a * 3]; const ay = welded[a * 3 + 1]; const az = welded[a * 3 + 2];
+    const bx = welded[b * 3]; const by = welded[b * 3 + 1]; const bz = welded[b * 3 + 2];
+    const cx = welded[c * 3]; const cy = welded[c * 3 + 1]; const cz = welded[c * 3 + 2];
+    const nx = (by - ay) * (cz - az) - (bz - az) * (cy - ay);
+    const ny = (bz - az) * (cx - ax) - (bx - ax) * (cz - az);
+    const nz = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+    normals[a * 3] += nx; normals[a * 3 + 1] += ny; normals[a * 3 + 2] += nz;
+    normals[b * 3] += nx; normals[b * 3 + 1] += ny; normals[b * 3 + 2] += nz;
+    normals[c * 3] += nx; normals[c * 3 + 1] += ny; normals[c * 3 + 2] += nz;
+  }
+  const outer = welded.slice();
+  const inner = new Array(vertCount * 3);
+  for (let i = 0; i < vertCount; i += 1) {
+    const nx = normals[i * 3]; const ny = normals[i * 3 + 1]; const nz = normals[i * 3 + 2];
+    const len = Math.hypot(nx, ny, nz) || 1;
+    inner[i * 3] = welded[i * 3] - (nx / len) * thickness;
+    inner[i * 3 + 1] = welded[i * 3 + 1] - (ny / len) * thickness;
+    inner[i * 3 + 2] = welded[i * 3 + 2] - (nz / len) * thickness;
+  }
+  const positions = new Float32Array(outer.length + inner.length);
+  positions.set(outer, 0);
+  positions.set(inner, outer.length);
+  const outFaces = [];
+  for (let i = 0; i < faces.length; i += 3) {
+    outFaces.push(faces[i], faces[i + 1], faces[i + 2]);
+    outFaces.push(faces[i + 2] + vertCount, faces[i + 1] + vertCount, faces[i] + vertCount);
+  }
+  const edgeUse = new Map();
+  for (let i = 0; i < faces.length; i += 3) {
+    [[faces[i], faces[i + 1]], [faces[i + 1], faces[i + 2]], [faces[i + 2], faces[i]]].forEach(([a, b]) => {
+      const key = a < b ? `${a}_${b}` : `${b}_${a}`;
+      edgeUse.set(key, (edgeUse.get(key) || 0) + 1);
+    });
+  }
+  for (let i = 0; i < faces.length; i += 3) {
+    [[faces[i], faces[i + 1]], [faces[i + 1], faces[i + 2]], [faces[i + 2], faces[i]]].forEach(([a, b]) => {
+      const key = a < b ? `${a}_${b}` : `${b}_${a}`;
+      if (edgeUse.get(key) !== 1) return;
+      outFaces.push(a, b, b + vertCount);
+      outFaces.push(a, b + vertCount, a + vertCount);
+    });
+  }
+  return { positions, indices: new Uint32Array(outFaces) };
+}
+
 export function downloadBlob(blob, filename) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');

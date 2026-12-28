@@ -10,7 +10,7 @@ function meshFromTriangles(wasm, positions, indices) {
 }
 
 export function toManifold(wasm, positions, indices) {
-  const tolerances = [0, 1e-5, 1e-4, 5e-4, 1e-3, 2e-3];
+  const tolerances = [0, 1e-4, 1e-3, 0.01, 0.03, 0.06, 0.12];
   for (const tol of tolerances) {
     try {
       let mesh = meshFromTriangles(wasm, positions, indices);
@@ -151,6 +151,32 @@ export function trimBelow(wasm, solid, zCut) {
 export function trimAbove(wasm, solid, zCut) {
   const box = wasm.Manifold.cube([400, 400, 200], false).translate([-200, -200, zCut - 200]);
   return tryBoolean(() => solid.subtract(box)) || solid;
+}
+
+export function unionSolids(solids) {
+  const valid = solids.filter(Boolean);
+  if (!valid.length) return null;
+  let acc = valid[0];
+  for (let i = 1; i < valid.length; i += 1) {
+    const next = tryBoolean(() => acc.add(valid[i]));
+    if (!next) return null;
+    acc = next;
+  }
+  return acc;
+}
+
+export function hullFromMesh(wasm, positions) {
+  try {
+    const pts = [];
+    for (let i = 0; i < positions.length; i += 3) {
+      pts.push([positions[i], positions[i + 1], positions[i + 2]]);
+    }
+    const solid = wasm.Manifold.hull(pts);
+    if (solid && solid.status() === 'NoError' && solid.numTri() > 0 && solid.volume() > 0) return solid;
+  } catch {
+    // leave the original mesh if a hull cannot be built
+  }
+  return null;
 }
 
 export function intersectBox(wasm, solid, min, max) {
