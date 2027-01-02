@@ -1,3 +1,4 @@
+import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader';
 import JSZip from 'jszip';
 import { loadManifold } from './loadManifold';
@@ -102,7 +103,7 @@ function dropPartsToBed(parts) {
 }
 
 function carveHeadClearance(wasm, parts) {
-  const head = parts.find((part) => /type_|_head|hoodie_up/.test(part.name));
+  const head = parts.find((part) => isFaceHead(part.name));
   if (!head) return parts;
   let solid = toManifold(wasm, head.mesh.positions, head.mesh.indices);
   if (!solid) return parts;
@@ -196,6 +197,24 @@ function isEyewear(name = '') {
   return EYEWEAR.test(name);
 }
 
+function isFaceHead(name = '') {
+  return name.startsWith('type_') || name.endsWith('_head') || name.includes('type_');
+}
+
+const IDLE_POSE_SECONDS = 1;
+
+function applyIdlePose(gltf) {
+  const clip = gltf.animations.find((item) => item.name.toLowerCase().includes('idle')) || gltf.animations[0];
+  if (!clip) return;
+  const mixer = new THREE.AnimationMixer(gltf.scene);
+  mixer.clipAction(clip).play();
+  mixer.setTime(Math.min(IDLE_POSE_SECONDS, clip.duration));
+  gltf.scene.updateMatrixWorld(true);
+  gltf.scene.traverse((obj) => {
+    if (obj.isSkinnedMesh && obj.skeleton) obj.skeleton.update();
+  });
+}
+
 function extruderNumber(value) {
   const n = Number.parseInt(String(value ?? 1), 10);
   return Number.isFinite(n) && n > 0 ? n : 1;
@@ -286,35 +305,8 @@ function rayThickness(mesh, samples = 70) {
 
 function solidifyEyewear(wasm, mesh) {
   const solid = toManifold(wasm, mesh.positions, mesh.indices);
-  if (solid) return { mesh: manifoldToMesh(solid), solid };
-  const shell = solidifyOpenShell(mesh, 1.0);
-  const thickSolid = toManifold(wasm, shell.positions, shell.indices);
-  if (thickSolid) return { mesh: manifoldToMesh(thickSolid), solid: thickSolid };
+  if (solid) return { mesh, solid };
   return { mesh, solid: null };
-}
-
-function thickenEyewear(wasm, part) {
-  let solid = part.solid;
-  let mesh = part.mesh;
-  if (!solid) {
-    const repaired = solidifyEyewear(wasm, mesh);
-    solid = repaired.solid;
-    mesh = repaired.mesh;
-  }
-  if (!solid) return { ...part, mesh, solid };
-  let width = rayThickness(mesh);
-  // Grow only until the frame is printable. Stop at 1.5 mm so lens openings stay open.
-  for (let pass = 0; pass < 2 && width < 0.8; pass += 1) {
-    const radius = Math.min(0.32, Math.max(0.12, (1.15 - width) / 2));
-    const ball = wasm.Manifold.sphere(radius, 16);
-    const thick = tryBoolean(() => solid.minkowskiSum(ball));
-    ball.delete?.();
-    if (!thick) break;
-    solid = thick;
-    mesh = manifoldToMesh(solid);
-    width = rayThickness(mesh);
-  }
-  return { ...part, solid, mesh, frameWidth: width };
 }
 
 function nearestToward(partMesh, hostMesh) {
@@ -353,51 +345,14 @@ function bridgeSolid(wasm, from, to, radius = 0.55) {
 }
 
 function fuseEyewearToHead(wasm, parts) {
-  const head = parts.find((part) => /type_|_head|hoodie_up/.test(part.name) && (part.solid || part.mesh));
-  if (!head) return parts;
-  if (!head.solid) head.solid = toManifold(wasm, head.mesh.positions, head.mesh.indices);
-  if (!head.solid) return parts;
-  return parts.map((part) => {
-    if (!isEyewear(part.name)) return part;
-    let solid = part.solid || toManifold(wasm, part.mesh.positions, part.mesh.indices);
-    if (!solid) return part;
-    for (let step = 0; step < 6; step += 1) {
-      if (overlapVolume(wasm, solid, head.solid) > 0.12) break;
-      const near = nearestToward(manifoldToMesh(solid), manifoldToMesh(head.solid));
-      if (!near) break;
-      const len = Math.hypot(near.dx, near.dy, near.dz) || 1;
-      const travel = Math.min(near.d + 0.45, 2.4);
-      let dx = (near.dx / len) * travel;
-      let dy = (near.dy / len) * travel;
-      let dz = (near.dz / len) * travel;
-      // Seat the frames into the face without sliding them off the eyes.
-      const lateral = Math.hypot(dx, dz);
-      if (lateral > 0.8) {
-        const scale = 0.8 / lateral;
-        dx *= scale;
-        dz *= scale;
-      }
-      solid = solid.translate([dx, dy, dz]);
-    }
-    if (overlapVolume(wasm, solid, head.solid) < 0.12) {
-      const near = nearestToward(manifoldToMesh(solid), manifoldToMesh(head.solid));
-      if (near) {
-        const bridge = bridgeSolid(
-          wasm,
-          [near.px, near.py, near.pz],
-          [near.hx, near.hy, near.hz],
-          0.55,
-        );
-        const joined = tryBoolean(() => solid.add(bridge));
-        if (joined) solid = joined;
-      }
-    }
-    return { ...part, solid, mesh: manifoldToMesh(solid) };
-  });
+  // Keep the authored glasses placement. Frames and lenses are separate parts,
+  // so moving each one toward the nearest surface pulls the lenses out of the frames.
+  // The hood sits in front of the face in the part list and must not be treated as the head.
+  return parts;
 }
 
 function unionEyewearIntoHead(wasm, parts) {
-  const head = parts.find((part) => /type_|_head|hoodie_up/.test(part.name));
+  const head = parts.find((part) => isFaceHead(part.name));
   if (!head) return parts;
   let solid = head.solid || toManifold(wasm, head.mesh.positions, head.mesh.indices);
   if (!solid) return parts;
@@ -434,15 +389,8 @@ function unionAssemblySolid(wasm, parts) {
   }];
 }
 
-function thickenThinMesh(mesh, name = '') {
-  if (isEyewear(name)) return mesh;
-  const area = meshArea(mesh);
-  const volume = meshVolume(mesh);
-  const meanThickness = area > 0 ? (2 * volume) / area : 1;
-  const delicate = /watch|eye|mouth|hat|smoke|signature|headphone/.test(name);
-  if (meanThickness >= 0.8 && !delicate) return mesh;
-  const grow = delicate ? 0.5 : Math.min(0.55, Math.max(0.22, (0.9 - meanThickness) / 2));
-  return inflateMesh(mesh, grow);
+function thickenThinMesh(mesh) {
+  return mesh;
 }
 
 function bedContactArea(mesh, tol = 0.28) {
@@ -641,6 +589,7 @@ export async function preparePrintMeshes(liveRoot) {
   const gltf = await loadGltf(MODEL_GLB_URL);
   const root = gltf.scene;
   applyVisibility(root, visible);
+  applyIdlePose(gltf);
   root.updateMatrixWorld(true);
   const neck = findNeckFrame(root);
   const meshes = extractVisibleMeshes(root).map((m) => ({
@@ -778,7 +727,6 @@ export async function buildPrintExport({ liveRoot, options, onProgress }) {
     return part;
   });
 
-  headSolids = headSolids.map((part) => (isEyewear(part.name) ? thickenEyewear(wasm, part) : part));
   headSolids = fuseEyewearToHead(wasm, headSolids);
 
   const bodyForFeet = concatMeshes(bodySolids.map((p) => p.mesh));
@@ -786,10 +734,10 @@ export async function buildPrintExport({ liveRoot, options, onProgress }) {
     if (!/^body/.test(part.name) && !part.name.includes('type_') && !part.name.includes('accessories_')) {
       return part;
     }
-    return { ...part, mesh: flattenFeet(part.mesh, 0.9 * pegScale) };
+    return part;
   });
 
-  const feetMesh = flattenFeet(bodyForFeet, 0.2);
+  const feetMesh = bodyForFeet;
   const baseSolid = makeDisplayBase(wasm, feetMesh, Math.max(0.7, targetH / 100));
   const baseMesh = manifoldToMesh(baseSolid);
 
@@ -834,7 +782,7 @@ export async function buildPrintExport({ liveRoot, options, onProgress }) {
   separateOverlaps(wasm, headReady);
   carveHeadClearance(wasm, headReady);
   // Keep the small signature printable by fusing it into the head solid.
-  const headMain = headReady.find((part) => /type_|_head|hoodie_up/.test(part.name));
+  const headMain = headReady.find((part) => isFaceHead(part.name));
   const signature = headReady.find((part) => part.name.includes('signature'));
   if (headMain?.solid && signature && signature !== headMain) {
     const sigSolid = signature.solid || toManifold(wasm, signature.mesh.positions, signature.mesh.indices);
