@@ -753,7 +753,9 @@ export async function buildPrintExport({ liveRoot, options, onProgress }) {
     name: part.name,
     extruder: part.extruder,
     hex: part.color,
-    mesh: part.mesh,
+    // Face currently points toward -Y. This turn lays the head face-up,
+    // so the back of the head or hood rests on the plate.
+    mesh: xformMesh(part.mesh, rotateXNeg90),
   }));
   const basePrint = [{
     name: 'display_base',
@@ -805,7 +807,7 @@ export async function buildPrintExport({ liveRoot, options, onProgress }) {
 
   const assemblies = [
     { name: 'mfer_body_flat', kind: 'body', parts: bodyReady, plateOffset: [0, 0, 0] },
-    { name: 'mfer_head_upright', kind: 'head', parts: headReady, plateOffset: [0, 0, 0] },
+    { name: 'mfer_head_face_up', kind: 'head', parts: headReady, plateOffset: [0, 0, 0] },
     { name: 'mfer_display_base', kind: 'base', parts: baseReady, plateOffset: [0, 0, 0] },
   ];
 
@@ -864,7 +866,7 @@ export async function exportPrintFiles({ liveRoot, options, onProgress }) {
     });
     zip.file('README.txt', [
       'mfer print STLs',
-      'Print each part flat side down.',
+      'Print the body and base flat side down. Print the head face-up, resting on the back of the head or hood.',
       'Head and body include mouse-ear pads for bed adhesion. A 4 mm brim is also fine.',
       'Neck peg is 5.0 mm and the matching socket is 5.4 mm at full size.',
       'Micro parts are scaled to fit a 120 x 120 x 120 mm bed.',
